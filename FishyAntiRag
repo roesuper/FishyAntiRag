@@ -1,0 +1,506 @@
+--[[
+  ╔══════════════════════════════════════╗
+  ║   FISHY  ·  GRAB + ANTI RAG  ·  v2  ║
+  ╚══════════════════════════════════════╝
+--]]
+
+local Players                = game:GetService("Players")
+local TweenService           = game:GetService("TweenService")
+local UserInputService       = game:GetService("UserInputService")
+local RunService             = game:GetService("RunService")
+local ProximityPromptService = game:GetService("ProximityPromptService")
+
+local LP = Players.LocalPlayer
+
+-- destroy old
+pcall(function()
+    local cg = game:GetService("CoreGui"):FindFirstChild("FishyInstantGrab")
+    if cg then cg:Destroy() end
+    local pg = LP.PlayerGui:FindFirstChild("FishyInstantGrab")
+    if pg then pg:Destroy() end
+end)
+
+-- ── colours ──────────────────────────────────
+local C = {
+    void     = Color3.fromRGB(6,   5,  12),
+    deep     = Color3.fromRGB(10,  8,  22),
+    surface  = Color3.fromRGB(16, 12,  34),
+    raised   = Color3.fromRGB(22, 17,  46),
+    violet   = Color3.fromRGB(150, 50, 255),
+    violetLt = Color3.fromRGB(185,100, 255),
+    violetDim= Color3.fromRGB(60,  20, 120),
+    cyan     = Color3.fromRGB(0,  210, 255),
+    pink     = Color3.fromRGB(255, 70, 170),
+    mint     = Color3.fromRGB(60,  255,160),
+    amber    = Color3.fromRGB(255, 190,  60),
+    white    = Color3.fromRGB(240,238, 255),
+    ghost    = Color3.fromRGB(90,  82, 140),
+    border   = Color3.fromRGB(60,  48, 110),
+    green    = Color3.fromRGB(40, 255, 140),
+    red      = Color3.fromRGB(255, 60,  80),
+}
+
+local function tw(o,t,p) TweenService:Create(o,t,p):Play() end
+local eOut = Enum.EasingDirection.Out
+local TI = {
+    fast   = TweenInfo.new(0.14, Enum.EasingStyle.Quad,  eOut),
+    spring = TweenInfo.new(0.50, Enum.EasingStyle.Back,  eOut),
+    med    = TweenInfo.new(0.24, Enum.EasingStyle.Quart, eOut),
+}
+
+-- ══════════════════════════════════════════
+--  INSTANT GRAB
+-- ══════════════════════════════════════════
+local function TriggerPrompt(prompt)
+    if not prompt then return end
+    pcall(function()
+        prompt.HoldDuration = 0
+        prompt:InputHoldBegin()
+        task.wait(0.01)
+        prompt:InputHoldEnd()
+    end)
+end
+
+local function GrabOnce(onResult)
+    task.spawn(function()
+        pcall(function()
+            local character = LP.Character
+            if not character or not character:FindFirstChild("HumanoidRootPart") then
+                onResult(false, "No character found"); return
+            end
+            local root = character.HumanoidRootPart
+            for _, prompt in pairs(workspace:GetDescendants()) do
+                if prompt:IsA("ProximityPrompt") then
+                    local part = prompt.Parent
+                    while part and not part:IsA("BasePart") do part = part.Parent end
+                    if part and part:IsA("BasePart") then
+                        local billboard = part:FindFirstChildOfClass("BillboardGui")
+                        if billboard and billboard.Enabled then
+                            root.CFrame = part.CFrame * CFrame.new(0, 3, 0)
+                            task.wait(0.1)
+                            TriggerPrompt(prompt); task.wait(0.05); TriggerPrompt(prompt)
+                            onResult(true, part.Name); return
+                        end
+                    end
+                end
+            end
+            for _, obj in pairs(workspace:GetDescendants()) do
+                if obj:IsA("BillboardGui") and obj.Enabled then
+                    if obj.Parent and obj.Parent:IsA("BasePart") then
+                        local part   = obj.Parent
+                        local prompt = part:FindFirstChildOfClass("ProximityPrompt")
+                        if prompt then
+                            root.CFrame = part.CFrame * CFrame.new(0, 3, 0)
+                            task.wait(0.1)
+                            TriggerPrompt(prompt); task.wait(0.05); TriggerPrompt(prompt)
+                            onResult(true, part.Name); return
+                        end
+                    end
+                end
+            end
+            onResult(false, "Nothing to grab")
+        end)
+    end)
+end
+
+ProximityPromptService.PromptButtonHoldBegan:Connect(function(prompt)
+    TriggerPrompt(prompt); task.wait(0.05); TriggerPrompt(prompt)
+end)
+
+-- ══════════════════════════════════════════
+--  ANTI RAGDOLL SYSTEM
+-- ══════════════════════════════════════════
+local antiRagdollMode    = nil
+local ragdollConnections = {}
+local cachedCharData     = {}
+local isBoosting         = false
+local AR_BOOST_SPEED     = 400
+local AR_DEFAULT_SPEED   = 16
+
+local Enabled = { AntiRagdoll = false }
+
+local function arCacheCharacterData()
+    local char = LP.Character
+    if not char then return false end
+    local hum  = char:FindFirstChildOfClass("Humanoid")
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not hum or not root then return false end
+    cachedCharData = { character=char, humanoid=hum, root=root }
+    return true
+end
+
+local function arDisconnectAll()
+    for _, conn in ipairs(ragdollConnections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    ragdollConnections = {}
+end
+
+local function arIsRagdolled()
+    if not cachedCharData.humanoid then return false end
+    local state = cachedCharData.humanoid:GetState()
+    if state==Enum.HumanoidStateType.Physics
+    or state==Enum.HumanoidStateType.Ragdoll
+    or state==Enum.HumanoidStateType.FallingDown then
+        return true
+    end
+    local endTime = LP:GetAttribute("RagdollEndTime")
+    if endTime and (endTime - workspace:GetServerTimeNow()) > 0 then return true end
+    return false
+end
+
+local function arForceExit()
+    if not cachedCharData.humanoid or not cachedCharData.root then return end
+    pcall(function()
+        LP:SetAttribute("RagdollEndTime", workspace:GetServerTimeNow())
+    end)
+    for _, d in ipairs(cachedCharData.character:GetDescendants()) do
+        if d:IsA("BallSocketConstraint")
+        or (d:IsA("Attachment") and d.Name:find("RagdollAttachment")) then
+            d:Destroy()
+        end
+    end
+    if not isBoosting then
+        isBoosting = true
+        cachedCharData.humanoid.WalkSpeed = AR_BOOST_SPEED
+    end
+    if cachedCharData.humanoid.Health > 0 then
+        cachedCharData.humanoid:ChangeState(Enum.HumanoidStateType.Running)
+    end
+    cachedCharData.root.Anchored = false
+end
+
+local function arHeartbeatLoop()
+    while antiRagdollMode == "v1" do
+        task.wait()
+        if not Enabled.AntiRagdoll then break end
+        local ragdolled = arIsRagdolled()
+        if ragdolled then
+            arForceExit()
+        elseif isBoosting and not ragdolled then
+            isBoosting = false
+            if cachedCharData.humanoid then
+                cachedCharData.humanoid.WalkSpeed = AR_DEFAULT_SPEED
+            end
+        end
+    end
+end
+
+local function startAntiRagdoll()
+    if antiRagdollMode == "v1" then return end
+    if not arCacheCharacterData() then return end
+    antiRagdollMode = "v1"
+    Enabled.AntiRagdoll = true
+    local camConn = RunService.RenderStepped:Connect(function()
+        local cam = workspace.CurrentCamera
+        if cam and cachedCharData.humanoid then
+            cam.CameraSubject = cachedCharData.humanoid
+        end
+    end)
+    table.insert(ragdollConnections, camConn)
+    local respawnConn = LP.CharacterAdded:Connect(function()
+        isBoosting = false
+        task.wait(0.5)
+        arCacheCharacterData()
+    end)
+    table.insert(ragdollConnections, respawnConn)
+    task.spawn(arHeartbeatLoop)
+end
+
+local function stopAntiRagdoll()
+    antiRagdollMode = nil
+    Enabled.AntiRagdoll = false
+    if isBoosting and cachedCharData.humanoid then
+        cachedCharData.humanoid.WalkSpeed = AR_DEFAULT_SPEED
+    end
+    isBoosting = false
+    arDisconnectAll()
+    cachedCharData = {}
+end
+
+-- ══════════════════════════════════════════
+--  GUI
+-- ══════════════════════════════════════════
+local ROOT = Instance.new("ScreenGui")
+ROOT.Name = "FishyInstantGrab"; ROOT.ResetOnSpawn=false
+ROOT.ZIndexBehavior=Enum.ZIndexBehavior.Sibling; ROOT.DisplayOrder=99; ROOT.IgnoreGuiInset=true
+if not pcall(function() ROOT.Parent=game:GetService("CoreGui") end) then
+    ROOT.Parent=LP.PlayerGui
+end
+
+-- Shell + Panel
+local SHELL = Instance.new("Frame")
+SHELL.Size             = UDim2.fromOffset(260, 220)
+SHELL.Position         = UDim2.new(1,-278,1,-238)
+SHELL.BackgroundColor3 = C.violet
+SHELL.BackgroundTransparency = 0.72
+SHELL.BorderSizePixel  = 0
+SHELL.Parent           = ROOT
+Instance.new("UICorner",SHELL).CornerRadius=UDim.new(0,18)
+
+local PANEL = Instance.new("Frame")
+PANEL.Size=UDim2.new(1,-2,1,-2); PANEL.Position=UDim2.fromOffset(1,1)
+PANEL.BackgroundColor3=C.deep; PANEL.BorderSizePixel=0; PANEL.ClipsDescendants=true
+PANEL.Parent=SHELL
+Instance.new("UICorner",PANEL).CornerRadius=UDim.new(0,17)
+local panG=Instance.new("UIGradient",PANEL)
+panG.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,Color3.fromRGB(18,12,40)),ColorSequenceKeypoint.new(1,Color3.fromRGB(6,4,14))})
+panG.Rotation=145
+
+-- Header
+local HDR=Instance.new("Frame")
+HDR.Size=UDim2.new(1,0,0,46); HDR.BackgroundColor3=C.void; HDR.BorderSizePixel=0; HDR.ZIndex=4; HDR.Parent=PANEL
+Instance.new("UICorner",HDR).CornerRadius=UDim.new(0,17)
+local hdrPatch=Instance.new("Frame")
+hdrPatch.Size=UDim2.new(1,0,0,18); hdrPatch.Position=UDim2.new(0,0,1,-18)
+hdrPatch.BackgroundColor3=C.void; hdrPatch.BorderSizePixel=0; hdrPatch.ZIndex=4; hdrPatch.Parent=HDR
+local hdrGrad=Instance.new("UIGradient",HDR)
+hdrGrad.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,Color3.fromRGB(20,11,46)),ColorSequenceKeypoint.new(1,Color3.fromRGB(6,4,14))})
+hdrGrad.Rotation=110
+
+local stripe=Instance.new("Frame")
+stripe.Size=UDim2.fromOffset(3,28); stripe.Position=UDim2.fromOffset(11,9)
+stripe.BackgroundColor3=C.cyan; stripe.BorderSizePixel=0; stripe.ZIndex=5; stripe.Parent=HDR
+Instance.new("UICorner",stripe).CornerRadius=UDim.new(1,0)
+local stripeG=Instance.new("UIGradient",stripe)
+stripeG.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,C.cyan),ColorSequenceKeypoint.new(0.5,C.violet),ColorSequenceKeypoint.new(1,C.pink)})
+stripeG.Rotation=90
+
+local hIco=Instance.new("TextLabel")
+hIco.Size=UDim2.fromOffset(28,28); hIco.Position=UDim2.fromOffset(22,9)
+hIco.BackgroundColor3=C.violetDim; hIco.BorderSizePixel=0; hIco.ZIndex=5
+hIco.Text="⚡"; hIco.TextSize=15; hIco.Font=Enum.Font.GothamBold; hIco.TextColor3=C.white; hIco.Parent=HDR
+Instance.new("UICorner",hIco).CornerRadius=UDim.new(0,8)
+Instance.new("UIStroke",hIco).Color=C.border
+
+local hTitle=Instance.new("TextLabel")
+hTitle.Size=UDim2.new(1,-100,0,18); hTitle.Position=UDim2.fromOffset(58,8)
+hTitle.BackgroundTransparency=1; hTitle.Text="FISHY GRAB + ANTI RAG"
+hTitle.Font=Enum.Font.GothamBlack; hTitle.TextSize=11; hTitle.TextColor3=C.white
+hTitle.TextXAlignment=Enum.TextXAlignment.Left; hTitle.ZIndex=5; hTitle.Parent=HDR
+
+local hSub=Instance.new("TextLabel")
+hSub.Size=UDim2.new(1,-100,0,12); hSub.Position=UDim2.fromOffset(58,27)
+hSub.BackgroundTransparency=1; hSub.Text="v2.0  ·  RightShift = hide"
+hSub.Font=Enum.Font.GothamMedium; hSub.TextSize=8; hSub.TextColor3=C.ghost
+hSub.TextXAlignment=Enum.TextXAlignment.Left; hSub.ZIndex=5; hSub.Parent=HDR
+
+local hdiv=Instance.new("Frame")
+hdiv.Size=UDim2.new(1,-20,0,1); hdiv.Position=UDim2.new(0,10,1,-1)
+hdiv.BackgroundColor3=C.border; hdiv.BorderSizePixel=0; hdiv.ZIndex=5; hdiv.Parent=HDR
+local hdivG=Instance.new("UIGradient",hdiv)
+hdivG.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,Color3.new(0,0,0)),ColorSequenceKeypoint.new(0.3,C.violet),ColorSequenceKeypoint.new(0.7,C.cyan),ColorSequenceKeypoint.new(1,Color3.new(0,0,0))})
+
+-- Status chip
+local statusChip=Instance.new("Frame")
+statusChip.Size=UDim2.new(1,-24,0,24); statusChip.Position=UDim2.fromOffset(12,52)
+statusChip.BackgroundColor3=C.surface; statusChip.BorderSizePixel=0; statusChip.Parent=PANEL
+Instance.new("UICorner",statusChip).CornerRadius=UDim.new(0,7)
+Instance.new("UIStroke",statusChip).Color=C.border
+
+local statusDot=Instance.new("Frame")
+statusDot.Size=UDim2.fromOffset(7,7); statusDot.Position=UDim2.fromOffset(9,8)
+statusDot.BackgroundColor3=C.ghost; statusDot.BorderSizePixel=0; statusDot.Parent=statusChip
+Instance.new("UICorner",statusDot).CornerRadius=UDim.new(1,0)
+
+local statusLbl=Instance.new("TextLabel")
+statusLbl.Size=UDim2.new(1,-26,1,0); statusLbl.Position=UDim2.fromOffset(21,0)
+statusLbl.BackgroundTransparency=1; statusLbl.Text="Ready"
+statusLbl.Font=Enum.Font.GothamMedium; statusLbl.TextSize=10; statusLbl.TextColor3=C.ghost
+statusLbl.TextXAlignment=Enum.TextXAlignment.Left; statusLbl.Parent=statusChip
+
+local function setStatus(txt,col)
+    statusLbl.Text=txt; statusLbl.TextColor3=col or C.ghost
+    tw(statusDot,TI.fast,{BackgroundColor3=col or C.ghost})
+end
+
+-- GRAB Button
+local btnOuter=Instance.new("Frame")
+btnOuter.Size=UDim2.new(1,-24,0,40); btnOuter.Position=UDim2.fromOffset(12,84)
+btnOuter.BackgroundColor3=C.violet; btnOuter.BackgroundTransparency=0.5
+btnOuter.BorderSizePixel=0; btnOuter.Parent=PANEL
+Instance.new("UICorner",btnOuter).CornerRadius=UDim.new(0,11)
+
+local grabBtn=Instance.new("TextButton")
+grabBtn.Size=UDim2.new(1,-2,1,-2); grabBtn.Position=UDim2.fromOffset(1,1)
+grabBtn.BackgroundColor3=C.violet; grabBtn.BorderSizePixel=0; grabBtn.AutoButtonColor=false
+grabBtn.Text="⚡  INSTANT GRAB"; grabBtn.Font=Enum.Font.GothamBlack
+grabBtn.TextSize=13; grabBtn.TextColor3=C.void; grabBtn.Parent=btnOuter
+Instance.new("UICorner",grabBtn).CornerRadius=UDim.new(0,10)
+local btnG=Instance.new("UIGradient",grabBtn)
+btnG.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,Color3.fromRGB(180,80,255)),ColorSequenceKeypoint.new(0.5,Color3.fromRGB(140,40,255)),ColorSequenceKeypoint.new(1,Color3.fromRGB(100,20,220))})
+btnG.Rotation=90
+
+grabBtn.MouseEnter:Connect(function()
+    tw(grabBtn,TI.fast,{BackgroundColor3=C.white,TextColor3=C.violet})
+end)
+grabBtn.MouseLeave:Connect(function()
+    tw(grabBtn,TI.fast,{BackgroundColor3=C.violet,TextColor3=C.void})
+end)
+
+local isBusy=false
+grabBtn.MouseButton1Click:Connect(function()
+    if isBusy then return end; isBusy=true
+    grabBtn.Text="⏳  Grabbing..."; grabBtn.TextColor3=Color3.fromRGB(180,180,255)
+    tw(grabBtn,TI.fast,{BackgroundColor3=C.violetDim})
+    setStatus("Searching workspace...",C.amber)
+    GrabOnce(function(success,name)
+        if success then
+            grabBtn.Text="✅  Grabbed!"; grabBtn.TextColor3=C.void
+            tw(grabBtn,TI.fast,{BackgroundColor3=C.mint}); tw(btnOuter,TI.fast,{BackgroundColor3=C.mint})
+            setStatus("✓  "..tostring(name),C.mint)
+        else
+            grabBtn.Text="❌  "..tostring(name); grabBtn.TextColor3=C.void
+            tw(grabBtn,TI.fast,{BackgroundColor3=C.pink}); tw(btnOuter,TI.fast,{BackgroundColor3=C.pink})
+            setStatus("Nothing found",C.pink)
+        end
+        task.delay(1.5,function()
+            isBusy=false; grabBtn.Text="⚡  INSTANT GRAB"; grabBtn.TextColor3=C.void
+            tw(grabBtn,TI.med,{BackgroundColor3=C.violet}); tw(btnOuter,TI.med,{BackgroundColor3=C.violet})
+            setStatus("Ready",C.ghost)
+        end)
+    end)
+end)
+
+-- divider between grab and anti rag
+local midDiv=Instance.new("Frame")
+midDiv.Size=UDim2.new(1,-24,0,1); midDiv.Position=UDim2.fromOffset(12,133)
+midDiv.BackgroundColor3=C.border; midDiv.BorderSizePixel=0; midDiv.Parent=PANEL
+local midG=Instance.new("UIGradient",midDiv)
+midG.Color=ColorSequence.new({ColorSequenceKeypoint.new(0,Color3.new(0,0,0)),ColorSequenceKeypoint.new(0.5,C.violet),ColorSequenceKeypoint.new(1,Color3.new(0,0,0))})
+
+-- ANTI RAGDOLL toggle card
+local arCard=Instance.new("Frame")
+arCard.Size=UDim2.new(1,-24,0,68); arCard.Position=UDim2.fromOffset(12,141)
+arCard.BackgroundColor3=C.surface; arCard.BorderSizePixel=0; arCard.Parent=PANEL
+Instance.new("UICorner",arCard).CornerRadius=UDim.new(0,12)
+local arStroke=Instance.new("UIStroke",arCard); arStroke.Color=C.border; arStroke.Thickness=1.2
+
+-- left pip
+local arPip=Instance.new("Frame")
+arPip.Size=UDim2.fromOffset(3,40); arPip.Position=UDim2.fromOffset(0,14)
+arPip.BackgroundColor3=C.ghost; arPip.BorderSizePixel=0; arPip.Parent=arCard
+Instance.new("UICorner",arPip).CornerRadius=UDim.new(1,0)
+
+-- icon
+local arIco=Instance.new("TextLabel")
+arIco.Size=UDim2.fromOffset(34,34); arIco.Position=UDim2.fromOffset(10,17)
+arIco.BackgroundColor3=C.raised; arIco.BorderSizePixel=0; arIco.ZIndex=2
+arIco.Text="🛡"; arIco.TextSize=16; arIco.Font=Enum.Font.GothamBold; arIco.TextColor3=C.ghost; arIco.Parent=arCard
+Instance.new("UICorner",arIco).CornerRadius=UDim.new(0,9)
+Instance.new("UIStroke",arIco).Color=C.border
+
+-- label + hint
+local arLabel=Instance.new("TextLabel")
+arLabel.Size=UDim2.new(1,-110,0,18); arLabel.Position=UDim2.fromOffset(52,13)
+arLabel.BackgroundTransparency=1; arLabel.Text="ANTI RAGDOLL"
+arLabel.Font=Enum.Font.GothamBlack; arLabel.TextSize=12; arLabel.TextColor3=C.white
+arLabel.TextXAlignment=Enum.TextXAlignment.Left; arLabel.ZIndex=2; arLabel.Parent=arCard
+
+local arHint=Instance.new("TextLabel")
+arHint.Size=UDim2.new(1,-110,0,12); arHint.Position=UDim2.fromOffset(52,33)
+arHint.BackgroundTransparency=1; arHint.Text="Destroys constraints · speed boost"
+arHint.Font=Enum.Font.GothamMedium; arHint.TextSize=9; arHint.TextColor3=C.ghost
+arHint.TextXAlignment=Enum.TextXAlignment.Left; arHint.ZIndex=2; arHint.Parent=arCard
+
+-- status badge
+local arBadge=Instance.new("TextLabel")
+arBadge.Size=UDim2.fromOffset(36,18); arBadge.Position=UDim2.new(1,-86,0.5,-9)
+arBadge.BackgroundColor3=C.raised; arBadge.BorderSizePixel=0; arBadge.ZIndex=3
+arBadge.Text="OFF"; arBadge.Font=Enum.Font.GothamBold; arBadge.TextSize=8; arBadge.TextColor3=C.ghost; arBadge.Parent=arCard
+Instance.new("UICorner",arBadge).CornerRadius=UDim.new(0,6)
+Instance.new("UIStroke",arBadge).Color=C.border
+
+-- pill switch
+local arPill=Instance.new("Frame")
+arPill.Size=UDim2.fromOffset(40,20); arPill.Position=UDim2.new(1,-48,0.5,-10)
+arPill.BackgroundColor3=C.raised; arPill.BorderSizePixel=0; arPill.ZIndex=3; arPill.Parent=arCard
+Instance.new("UICorner",arPill).CornerRadius=UDim.new(1,0)
+local arPillSt=Instance.new("UIStroke",arPill); arPillSt.Color=C.border; arPillSt.Thickness=1.1
+
+local arKnob=Instance.new("Frame")
+arKnob.Size=UDim2.fromOffset(14,14); arKnob.Position=UDim2.fromOffset(3,3)
+arKnob.BackgroundColor3=C.ghost; arKnob.BorderSizePixel=0; arKnob.ZIndex=4; arKnob.Parent=arPill
+Instance.new("UICorner",arKnob).CornerRadius=UDim.new(1,0)
+
+-- invisible click button over the whole card
+local arBtn=Instance.new("TextButton",arCard)
+arBtn.Size=UDim2.new(1,0,1,0); arBtn.BackgroundTransparency=1; arBtn.Text=""
+arBtn.ZIndex=9; arBtn.AutoButtonColor=false
+
+-- hover
+arCard.MouseEnter:Connect(function() tw(arCard,TI.fast,{BackgroundColor3=C.raised}) end)
+arCard.MouseLeave:Connect(function()
+    if not Enabled.AntiRagdoll then tw(arCard,TI.fast,{BackgroundColor3=C.surface}) end
+end)
+
+local arOn=false
+local function setArVisual(on)
+    arOn=on
+    -- knob slides
+    tw(arKnob,TI.med,{
+        Position=on and UDim2.fromOffset(23,3) or UDim2.fromOffset(3,3),
+        BackgroundColor3=on and C.white or C.ghost,
+    })
+    tw(arPill,TI.med,{BackgroundColor3=on and C.green or C.raised})
+    arPillSt.Color=on and C.green or C.border
+    -- pip
+    tw(arPip,TI.fast,{BackgroundColor3=on and C.green or C.ghost})
+    -- icon
+    tw(arIco,TI.fast,{BackgroundColor3=on and C.violetDim or C.raised})
+    arIco.TextColor3=on and C.white or C.ghost
+    -- badge
+    arBadge.Text=on and "ON" or "OFF"
+    tw(arBadge,TI.fast,{TextColor3=on and C.green or C.ghost})
+    Instance.new("UIStroke",arBadge).Color=on and C.green or C.border
+    -- card
+    arStroke.Color=on and C.green or C.border
+    tw(arCard,TI.fast,{BackgroundColor3=on and C.raised or C.surface})
+    -- hint colour
+    arHint.TextColor3=on and C.green or C.ghost
+end
+
+arBtn.MouseButton1Click:Connect(function()
+    if not arOn then
+        setArVisual(true)
+        startAntiRagdoll()
+        setStatus("Anti-rag ON",C.green)
+    else
+        setArVisual(false)
+        stopAntiRagdoll()
+        setStatus("Anti-rag OFF",C.ghost)
+        task.delay(1,function() setStatus("Ready",C.ghost) end)
+    end
+end)
+
+-- ── Drag ──────────────────────────────────
+do
+    local drag,ds,ss=false,nil,nil
+    HDR.InputBegan:Connect(function(i)
+        if i.UserInputType==Enum.UserInputType.MouseButton1 then
+            drag=true; ds=i.Position; ss=SHELL.Position
+            i.Changed:Connect(function() if i.UserInputState==Enum.UserInputState.End then drag=false end end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(i)
+        if drag and i.UserInputType==Enum.UserInputType.MouseMovement then
+            local d=i.Position-ds
+            SHELL.Position=UDim2.new(ss.X.Scale,ss.X.Offset+d.X,ss.Y.Scale,ss.Y.Offset+d.Y)
+        end
+    end)
+end
+
+UserInputService.InputBegan:Connect(function(i,gpe)
+    if gpe then return end
+    if i.KeyCode==Enum.KeyCode.RightShift then PANEL.Visible=not PANEL.Visible end
+end)
+
+-- ── Entrance ─────────────────────────────
+SHELL.BackgroundTransparency=1; PANEL.BackgroundTransparency=1
+SHELL.Position=UDim2.new(1,-278,1,-180)
+task.delay(0.06,function()
+    tw(SHELL,TI.spring,{Position=UDim2.new(1,-278,1,-238),BackgroundTransparency=0.72})
+    tw(PANEL,TI.spring,{BackgroundTransparency=0})
+end)
+
+print("[Fishy Grab v2] Loaded | RightShift = hide/show")
